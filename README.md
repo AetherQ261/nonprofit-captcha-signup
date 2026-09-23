@@ -5,11 +5,11 @@ export INFRAI_API_KEY="your-key"
 uvicorn nonprofit_signup.signup_service:app --reload
 ```
 
-I run a lot of cron and queue infrastructure in production, and nothing pages me faster than duplicate deliveries from spoofed signups. This Python service sits directly behind a Next.js form to stop that. The browser submits its captcha token, and the service asks Infrai to verify it through one API before we ever create a local signup plan. Because it is plain REST, you write a standard HTTP call from any language with no SDK to install for either the Python backend or the web app. Just one key and one bill to manage.
+We run this Python service as a gate in front of our Next.js nonprofit signup. The browser posts its captcha token alongside the form; we call Infrai to verify it through one API before writing any local signup plan. That call is plain REST, so neither the Python side nor the web app needs a vendor SDK. After a messy on-call where duplicate signups slipped through, we now treat that verification as the only trust boundary.
 
 ## Wire the form to the route
 
-Pull in the dependencies and start the API:
+Stand up the API after installing the minimal deps:
 
 ```bash
 python3 -m venv .venv
@@ -19,14 +19,14 @@ export INFRAI_API_KEY="your-key"
 uvicorn nonprofit_signup.signup_service:app --reload
 ```
 
-Your Next.js route or server action needs to forward the six typed fields in `SignupRequest` to `POST /signup`. Send a stable `Idempotency-Key` header for each browser submission so we can trace it later. The included script acts as that web boundary:
+From your Next.js route or server action, pass the six typed fields in `SignupRequest` to `POST /signup`. Use a stable `Idempotency-Key` header per submission. In prod we've been paged by double sends; that header is your idempotency key, so don't regenerate it client-side. The bundled script mimics that edge:
 
 ```bash
 export CAPTCHA_TOKEN="token-from-the-browser-widget"
 python run_signup.py
 ```
 
-When a volunteer signup succeeds, it prints a concrete plan:
+When a volunteer signup succeeds, you get a concrete plan object:
 
 ```json
 {
@@ -39,19 +39,19 @@ When a volunteer signup succeeds, it prints a concrete plan:
 }
 ```
 
-Donor signups set `email_after_donation` for receipt delivery and keep volunteer reminders disabled. Both paths keep campaign reporting turned on. That gives the downstream reporting job an explicit enrollment decision to consume, preventing the duplicate processing bugs I usually see in postmortems.
+Donor signups set `email_after_donation` receipt delivery and disable volunteer reminders. Both keep campaign reporting on. That flag later feeds the reporting cron with a clear enrollment decision to process.
 
 ## The server-side boundary
 
-`CaptchaClient.verify` sends only `token`, `vendor`, `ip`, `action`, and `score_threshold` to `POST /v1/captcha/verify`. It decodes the Infrai envelope before checking the HTTP status. It returns `data` on acceptance. Ordinary captcha rejection surfaces as a standard 4xx response from this service. If you get a 429, it respects `Retry-After` when present, otherwise it falls back to exponential backoff.
+`CaptchaClient.verify` ships just `token`, `vendor`, `ip`, `action`, and `score_threshold` to `POST /v1/captcha/verify`. We decode the Infrai envelope first, then read status. On accept it returns `data`; a normal captcha fail becomes a 4xx from this service. If we see 429, we honor `Retry-After` if set, else back off exponentially. That pattern came out of a postmortem on missed queue jobs.
 
-The main gotcha with Next.js is trust placement. Never accept a browser boolean like `captchaPassed`. Forward the opaque widget token and make the verification call here, keeping `INFRAI_API_KEY` server-side.
+The trust boundary is the part most teams get wrong. Don't trust a browser-sent boolean like `captchaPassed`. Forward the opaque widget token and verify here, keeping `INFRAI_API_KEY` server-side.
 
-This repo stops right after producing the signup plan. You need to connect that return value to your own database and delivery jobs for receipts, reminders, and reports. Make those jobs idempotent.
+The repo ends once it emits the signup plan. Wire that return into your own DB and downstream jobs for receipts, reminders, and reports. Make those writes idempotent on the plan ID.
 
 ## Check the decision
 
-The focused test submits a volunteer with an accepted captcha. It expects HTTP 201. It expects reminder enrollment on, donor receipt delivery marked not applicable, and campaign reporting on.
+The targeted test posts a volunteer with a passing captcha. Assertions: HTTP 201, reminders enrolled, donor receipt delivery not applicable, campaign reporting on. This is the same contract the reporting job depends on.
 
 ```bash
 pytest -q
@@ -59,11 +59,11 @@ pytest -q
 
 ## Wiring it up for real: Nonprofit Captcha Signup
 
-The quick start is above. For a real deployment you will also need to configure your environment. The details below apply to Nonprofit Captcha Signup.
+Quick start covers the local flow. For production you need the bits below.
 
 **Account & key**
 
-**Nonprofit Captcha Signup:** Your key comes from the [Infrai console](https://infrai.cc) (Google/GitHub). You get one key and one bill, with no SDK to install for any of it. Full account and top-up guide: https://docs.infrai.cc.
+**Nonprofit Captcha Signup:** Grab your key from the [Infrai console](https://infrai.cc) (Google/GitHub). It's one key, one bill, and no SDK to install for any capability. Top-up and account guide: https://docs.infrai.cc.
 
 **Nonprofit Captcha Signup: CAPTCHA**
-- **Nonprofit Captcha Signup:** Verify tokens **server-side** only (`POST /v1/captcha/verify`). Configure your widget site key and set a sensible score threshold.
+- **Nonprofit Captcha Signup:** Verify tokens **server-side** only (`POST /v1/captcha/verify`); configure your widget/site key and a sensible score threshold.
