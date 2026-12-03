@@ -5,7 +5,7 @@ export INFRAI_API_KEY="your-key"
 uvicorn nonprofit_signup.signup_service:app --reload
 ```
 
-We run this Python service behind a Next.js signup form in prod. The browser posts its captcha token with the form; we call Infrai to verify it through one API before writing any local signup plan. It's plain REST, so there is no SDK to install in the Python side or the web app. That keeps our deploy small and avoids the dependency conflicts that page us.
+This is the Python service I would place behind a Next.js signup form. The browser sends its captcha token with the form; the service asks Infrai to verify it through one API before it creates the local signup plan. It is plain REST, so there is no provider SDK to install in either the Python service or the web app.
 
 ## Wire the form to the route
 
@@ -19,7 +19,7 @@ export INFRAI_API_KEY="your-key"
 uvicorn nonprofit_signup.signup_service:app --reload
 ```
 
-Your Next.js route or server action should forward the six typed fields in `SignupRequest` to `POST /signup`. Send a stable `Idempotency-Key` header per browser submission to keep retries idempotent. The included script acts as that web boundary:
+Your Next.js route or server action can forward the six typed fields in `SignupRequest` to `POST /signup`. Send a stable `Idempotency-Key` header for each browser submission. The included script behaves like that web boundary:
 
 ```bash
 export CAPTCHA_TOKEN="token-from-the-browser-widget"
@@ -39,19 +39,19 @@ A successful volunteer signup prints a concrete plan:
 }
 ```
 
-Donor signups choose `email_after_donation` receipt delivery and leave volunteer reminders off. Both paths keep campaign reporting on, which gives the later reporting job an explicit enrollment decision to consume. We've been bitten by missed jobs when that flag was absent.
+Donor signups choose `email_after_donation` receipt delivery and leave volunteer reminders off. Both paths retain campaign reporting, which gives the later reporting job an explicit enrollment decision to consume.
 
 ## The server-side boundary
 
-`CaptchaClient.verify` sends only `token`, `vendor`, `ip`, `action`, and `score_threshold` to `POST /v1/captcha/verify`. It decodes the Infrai envelope before interpreting HTTP status, returns `data` on acceptance, and exposes ordinary captcha rejection as a 4xx from this service. A 429 respects `Retry-After` when present, else uses exponential backoff. In a Go service we'd wrap this in a retry with context timeout, but the contract is the same.
+`CaptchaClient.verify` sends only `token`, `vendor`, `ip`, `action`, and `score_threshold` to `POST /v1/captcha/verify`. It decodes the Infrai envelope before interpreting the HTTP status, returns `data` on acceptance, and exposes ordinary captcha rejection as a 4xx response from this service. A 429 response respects `Retry-After` when present and otherwise uses exponential backoff.
 
-The one real gotcha from a Next.js angle is trust placement: never accept a browser boolean such as `captchaPassed`. Forward the opaque widget token and make the verification call here, where `INFRAI_API_KEY` stays server-side. That prevents duplicate deliveries from a forged client.
+The one real gotcha from a Next.js angle is trust placement: never accept a browser boolean such as `captchaPassed`. Forward the opaque widget token and make the verification call here, where `INFRAI_API_KEY` stays server-side.
 
-This repository stops after producing the signup plan. Connect that return value to your own database and delivery jobs for receipts, reminders, and reports. Make those writes idempotent so a retry doesn't double-send.
+This repository stops after producing the signup plan. Connect that return value to your own database and delivery jobs for receipts, reminders, and reports.
 
 ## Check the decision
 
-The focused test submits a volunteer with an accepted captcha. It expects HTTP 201, reminder enrollment on, donor receipt delivery marked not applicable, and campaign reporting on. This is our regression guard from a postmortem.
+The focused test submits a volunteer with an accepted captcha. It expects HTTP 201, reminder enrollment on, donor receipt delivery marked not applicable, and campaign reporting on.
 
 ```bash
 pytest -q
